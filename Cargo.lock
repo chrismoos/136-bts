@@ -235,7 +235,7 @@ dependencies = [
  "rusqlite",
  "rust-embed",
  "rustix",
- "sdr-hal",
+ "sdr-hal 0.3.1",
  "serde",
  "serde_yaml_ng",
  "smpp-core",
@@ -285,7 +285,7 @@ dependencies = [
  "iana-time-zone",
  "log",
  "num-complex",
- "sdr-hal",
+ "sdr-hal 0.1.5",
  "serde",
  "serde_json",
  "thiserror 1.0.69",
@@ -1715,9 +1715,20 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "sdr-hal"
-version = "0.1.2"
+version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c99d08ea73264ec6715ced7f800194ea12d3bf1fdfd0317b715a516c6338de10"
+checksum = "0b65fe59e01b6f4fa2a92fa2ef70dabdd871700384f3d900fbdf0dd9751fd2bd"
+dependencies = [
+ "log",
+ "num-complex",
+ "serde",
+]
+
+[[package]]
+name = "sdr-hal"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "60edc0cfa2750bf01036179d0585c9765832a29d57a3f52a76a2787cbcba11a1"
 dependencies = [
  "crossbeam-channel",
  "log",
@@ -1783,9 +1794,9 @@ dependencies = [
 
 [[package]]
 name = "sdr-hal-uhd"
-version = "0.1.0"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e3cd0de3efef8e99af5e2d3b2a5e9451f5ef920f73cd382a5952fc9558fe7abf"
+checksum = "af40ca15fc709f2dab261f9f29fd42c32304cad5dea79b4ec5fec3721629b815"
 dependencies = [
  "anyhow",
  "libc",

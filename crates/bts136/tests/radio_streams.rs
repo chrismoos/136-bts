@@ -157,6 +157,7 @@ fn duplex(device: Arc<Mutex<Device>>) -> bts136::radio::duplex::Duplex {
         applied_rx_sample_rate_hz: 200000,
         tx_tick_rate_hz: 1_000_000,
         rx_tick_rate_hz: 1_000_000,
+        rx_to_tx_delay_ns: 0,
     };
     let tx = timed_tx::TimedTx::try_new(
         Box::new(Tx(device.clone())),

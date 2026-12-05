@@ -40,6 +40,8 @@ pub(crate) struct Block {
     pub generation: u64,
     pub first_sample: u64,
     pub time_ticks: u64,
+    /// RX clock tick just past the block's last sample.
+    pub end_ticks: f64,
     pub admission: Admission,
     pub power_dbfs: Option<f64>,
     pub access: Vec<Decoded<ReverseControlFields>>,
@@ -221,6 +223,9 @@ impl Worker {
             generation,
             first_sample: block.first_sample,
             time_ticks: block.time_ticks,
+            end_ticks: block.time_ticks as f64
+                + block.samples_read as f64 * self.clocks.rx_tick_rate_hz
+                    / self.clocks.rx_sample_rate_hz,
             admission,
             power_dbfs: None,
             access: Vec::new(),

@@ -59,6 +59,8 @@ pub struct RadioSettings {
     pub applied_rx_sample_rate_hz: usize,
     pub tx_tick_rate_hz: u64,
     pub rx_tick_rate_hz: u64,
+    /// Measured loop delay, else the configured value, else zero.
+    pub rx_to_tx_delay_ns: i64,
 }
 pub struct PreparedRadio {
     tx: Option<Box<dyn RadioTx>>,
@@ -155,6 +157,7 @@ impl PreparedRadio {
                 applied_rx_sample_rate_hz: requested_hz,
                 tx_tick_rate_hz,
                 rx_tick_rate_hz,
+                rx_to_tx_delay_ns: 0,
             },
             stop_acknowledged: false,
         };
@@ -181,6 +184,19 @@ impl PreparedRadio {
             .map_err(|error| RadioError::Hal(Box::new(error)))?;
         rx.set_rx_frequency(prepared.frequencies.reverse_hz as f64)
             .map_err(|error| RadioError::Hal(Box::new(error)))?;
+        // The first TX tune above runs the HAL's loop delay calibration when enabled.
+        let reported = session
+            .tx
+            .as_ref()
+            .expect("TX installed before radio configuration")
+            .rx_to_tx_delay_ns();
+        session.settings.rx_to_tx_delay_ns = reported.unwrap_or(0);
+        tracing::info!(
+            rx_to_tx_delay_ns = session.settings.rx_to_tx_delay_ns,
+            configured_ns = ?config.radio.device.rx_to_tx_delay_ns(),
+            calibrate_loop_delay = config.radio.calibrate_loop_delay,
+            "RX to TX timing correction"
+        );
         Ok(session)
     }
     pub fn settings(&self) -> RadioSettings {
@@ -330,6 +346,7 @@ mod tests {
                 applied_rx_sample_rate_hz: crate::config::SAMPLE_RATE_HZ,
                 tx_tick_rate_hz: 1_000_000_000,
                 rx_tick_rate_hz: 1_000_000_000,
+                rx_to_tx_delay_ns: 0,
             }
         );
         assert!(session.stop_acknowledged());
@@ -618,6 +635,7 @@ mod tests {
                 applied_rx_sample_rate_hz: 194400,
                 tx_tick_rate_hz: 1000000,
                 rx_tick_rate_hz: 1000000,
+                rx_to_tx_delay_ns: 0,
             },
             stop_acknowledged: true,
         };

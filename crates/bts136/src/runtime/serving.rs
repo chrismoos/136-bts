@@ -2,6 +2,7 @@
 use crate::l3::broadcast::ProtocolVersion;
 mod diagnostics;
 mod protocol_clock;
+mod refill_gate;
 mod registration_arq;
 use super::{access_channels::AccessChannels, registration::ReplyQueue};
 use crate::{
@@ -394,7 +395,7 @@ fn serve(
     let receive_window = crate::radio::receive_window::ReceiveWindow::try_new(
         settings.tx_tick_rate_hz,
         settings.rx_tick_rate_hz,
-        config.radio.device.rx_to_tx_delay_ns().unwrap_or(0),
+        settings.rx_to_tx_delay_ns,
         MAX_RX_AGE_MS,
     )?;
     let samples_per_symbol = settings.applied_tx_sample_rate_hz / SYMBOL_RATE_HZ as usize;
@@ -493,7 +494,7 @@ fn serve(
     let initial_time = match config.time.source {
         crate::config::TimeSource::LocalSystem => super::system_time::sample(0)?,
     };
-    tracing::info!(rx_to_tx_delay_ns=config.radio.device.rx_to_tx_delay_ns().unwrap_or(0),
+    tracing::info!(rx_to_tx_delay_ns=settings.rx_to_tx_delay_ns,
         sms_display_time=?config.sms.display_time,
         "Receive timing and operator SMS display configured");
     tracing::info!(time_source="local_system", utc_offset_minutes=initial_time.time_zone.minutes(), daylight_saving=initial_time.time_zone.daylight_saving(), network_name=?config.cell.network_name,"Broadcast clock and network display configured");
@@ -623,6 +624,18 @@ fn serve(
     let mut snapshot_superframe = 0;
     let mut reachability_superframe = 0;
     let mut submitted: u64 = 0;
+    let refill_gate = refill_gate::RefillGate::new(
+        epoch,
+        settings.tx_tick_rate_hz,
+        SYMBOLS_PER_SLOT as u64,
+        SYMBOL_RATE_HZ as u64,
+        QUEUED_SLOTS as u64,
+        submission_lead_ticks
+            + settings.tx_tick_rate_hz * refill_gate::WAKE_SLACK_US / MICROSECONDS_PER_SECOND,
+    );
+    // TX clock tick through which the serving loop has processed received blocks.
+    let mut rx_processed_through: Option<u64> = None;
+    let mut refills_past_rx = 0u64;
     let mut completed_registrations = 0;
     carrier.start_continuous(epoch, None)?;
     let mut rx_dsp = super::reverse_dsp::ReverseDsp::spawn(
@@ -821,6 +834,12 @@ fn serve(
                 .take()
                 .filter(|block| block.generation == rx_generation)
             {
+                let rx_to_tx_s = settings.rx_to_tx_delay_ns as f64 / 1_000_000_000.0;
+                let through = ((block.end_ticks / settings.rx_tick_rate_hz as f64 + rx_to_tx_s)
+                    * settings.tx_tick_rate_hz as f64)
+                    .max(0.0) as u64;
+                rx_processed_through =
+                    Some(rx_processed_through.map_or(through, |t| t.max(through)));
                 use super::reverse_dsp::Decoded;
                 use crate::radio::receive_window::Admission;
                 let (accepted, reset) = match block.admission {
@@ -854,11 +873,10 @@ fn serve(
                     }
                     if voice.needs_initial_alignment() {
                         for Decoded { burst, rx_tick } in block.shortened {
-                            let relative_seconds =
-                                config.radio.device.rx_to_tx_delay_ns().unwrap_or(0) as f64
-                                    / 1_000_000_000.0
-                                    + rx_tick / settings.rx_tick_rate_hz as f64
-                                    - epoch as f64 / settings.tx_tick_rate_hz as f64;
+                            let relative_seconds = settings.rx_to_tx_delay_ns as f64
+                                / 1_000_000_000.0
+                                + rx_tick / settings.rx_tick_rate_hz as f64
+                                - epoch as f64 / settings.tx_tick_rate_hz as f64;
                             if let Some(interface) = interface.as_ref() {
                                 let identity = voice.reverse_identity(
                                     relative_seconds * SYMBOL_RATE_HZ,
@@ -885,9 +903,7 @@ fn serve(
                     for Decoded { burst, rx_tick } in traffic {
                         last_frequency_offset_hz = Some(burst.acquired.frequency_offset_hz);
                         last_sync_correlation = Some(burst.acquired.sync_correlation);
-                        let relative_seconds = config.radio.device.rx_to_tx_delay_ns().unwrap_or(0)
-                            as f64
-                            / 1_000_000_000.0
+                        let relative_seconds = settings.rx_to_tx_delay_ns as f64 / 1_000_000_000.0
                             + rx_tick / settings.rx_tick_rate_hz as f64
                             - epoch as f64 / settings.tx_tick_rate_hz as f64;
                         if let Some(interface) = interface.as_ref() {
@@ -915,9 +931,7 @@ fn serve(
                         }
                         last_frequency_offset_hz = Some(burst.acquired.frequency_offset_hz);
                         last_sync_correlation = Some(burst.acquired.sync_correlation);
-                        let relative_seconds = config.radio.device.rx_to_tx_delay_ns().unwrap_or(0)
-                            as f64
-                            / 1_000_000_000.0
+                        let relative_seconds = settings.rx_to_tx_delay_ns as f64 / 1_000_000_000.0
                             + rx_tick / settings.rx_tick_rate_hz as f64
                             - epoch as f64 / settings.tx_tick_rate_hz as f64;
                         if tracing::enabled!(tracing::Level::DEBUG) {
@@ -1241,7 +1255,7 @@ fn serve(
                                 rx_tick, next_forward_slot=submitted, rx_segment,
                                 rx_block_first_sample=block.first_sample, rx_block_time_ticks=block.time_ticks,
                                 burst_first_sample=burst.first_sample, rx_sample_offset=burst.first_sample - block.first_sample as f64,
-                                rx_to_tx_delay_ns=config.radio.device.rx_to_tx_delay_ns().unwrap_or(0), tx_epoch_tick=epoch,
+                                rx_to_tx_delay_ns=settings.rx_to_tx_delay_ns, tx_epoch_tick=epoch,
                                 "access burst rejected")
                             }
                         }
@@ -1376,6 +1390,23 @@ fn serve(
             timing.protocol_us = diagnostics::micros(phase_started.elapsed());
             phase_started = Instant::now();
             while carrier.pending_slots() < QUEUED_SLOTS {
+                match refill_gate.decide(
+                    submitted,
+                    rx_processed_through,
+                    last_observation.hardware_tick,
+                ) {
+                    refill_gate::Decision::Commit => {}
+                    refill_gate::Decision::Defer => break,
+                    refill_gate::Decision::CommitPastRx => {
+                        refills_past_rx += 1;
+                        tracing::debug!(
+                            physical_slot = submitted,
+                            rx_processed_through,
+                            hardware_tick = last_observation.hardware_tick,
+                            "RX not processed by the refill deadline. Committing slot without it"
+                        );
+                    }
+                }
                 let slot = submitted % PHYSICAL_SLOTS;
                 if submitted / PHYSICAL_SLOTS != snapshot_superframe
                     || snapshot_version != broadcast_session.version()
@@ -1848,6 +1879,7 @@ fn serve(
     drop(sms_hub);
     tracing::info!(
         submitted_slots = submitted,
+        refills_past_rx,
         completed_registrations,
         stop_acknowledged = carrier.stop_acknowledged(),
         "cell stopped"
