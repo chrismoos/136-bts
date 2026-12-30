@@ -161,18 +161,11 @@ impl AccessChannels {
                 return Err(Error::Link(error));
             }
         };
-        let identity = match &outcome {
-            Outcome::Pending(id) | Outcome::Duplicate(id) => Some(*id),
-            Outcome::Complete(set) => Some(set.identity),
-            Outcome::ArqStatus(_) => None,
+        let partial_echo = match &outcome {
+            Outcome::Pending(id) | Outcome::Duplicate(id) => id.partial_echo(),
+            Outcome::Complete(set) => set.identity.partial_echo(),
+            Outcome::ArqStatus(status) => status.partial_echo,
         };
-        let partial_echo = identity.map_or_else(
-            || match &outcome {
-                Outcome::ArqStatus(status) => status.partial_echo,
-                _ => 0,
-            },
-            |id| id.partial_echo(),
-        );
         match &outcome {
             Outcome::Pending(_) => {
                 channel.pending = true;
